@@ -14,6 +14,24 @@ const path = require('path');
 const dayjs = require('dayjs');
 const { OpenAI } = require('openai');
 
+const GRAPH_API_HOSTS = new Set(['graph.facebook.com', 'lookaside.fbsbx.com']);
+
+function requireNumericId(value, label) {
+  const normalized = String(value || '');
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return normalized;
+}
+
+function requireTrustedMediaUrl(value) {
+  const parsed = new URL(value);
+  if (parsed.protocol !== 'https:' || !GRAPH_API_HOSTS.has(parsed.hostname)) {
+    throw new Error('Untrusted WhatsApp media URL');
+  }
+  return parsed.toString();
+}
+
 const app = express();
 
 app.use(express.json({ verify: (req, res, buf) => {
@@ -28,7 +46,10 @@ app.get('/webhook', (req, res) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
   if (mode === 'subscribe' && token === process.env.VERIFY_TOKEN) {
-    return res.status(200).send(challenge);
+    if (typeof challenge !== 'string' || !/^\d{1,20}$/.test(challenge)) {
+      return res.sendStatus(400);
+    }
+    return res.status(200).type('text/plain').end(challenge);
   }
   return res.sendStatus(403);
 });
@@ -106,16 +127,17 @@ app.post('/webhook', async (req, res) => {
 });
 
 async function getMediaUrl(mediaId) {
-  const url = `https://graph.facebook.com/v19.0/${mediaId}`;
+  const safeMediaId = requireNumericId(mediaId, 'media id');
+  const url = `https://graph.facebook.com/v19.0/${safeMediaId}`;
   const { data } = await axios.get(url, {
     params: { fields: 'url' },
     headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
   });
-  return data.url;
+  return requireTrustedMediaUrl(data.url);
 }
 
 async function downloadMedia(url) {
-  const res = await axios.get(url, {
+  const res = await axios.get(requireTrustedMediaUrl(url), {
     responseType: 'arraybuffer',
     headers: { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
   });
@@ -157,7 +179,8 @@ async function callAgent(agentInput) {
 }
 
 async function sendWhatsAppMessage(phoneNumberId, to, body) {
-  const url = `https://graph.facebook.com/v19.0/${phoneNumberId}/messages`;
+  const safePhoneNumberId = requireNumericId(phoneNumberId, 'phone number id');
+  const url = `https://graph.facebook.com/v19.0/${safePhoneNumberId}/messages`;
   await axios.post(url, {
     messaging_product: 'whatsapp',
     to,
