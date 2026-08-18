@@ -46,7 +46,10 @@ app.get('/webhook', (req, res) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
   if (mode === 'subscribe' && token === process.env.VERIFY_TOKEN) {
-    return res.status(200).type('text/plain').send(String(challenge || ''));
+    if (typeof challenge !== 'string' || !/^\d{1,20}$/.test(challenge)) {
+      return res.sendStatus(400);
+    }
+    return res.status(200).type('text/plain').end(challenge);
   }
   return res.sendStatus(403);
 });
